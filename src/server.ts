@@ -301,6 +301,13 @@ function resolveAssetInRoot(assetRoot: string, relativePath: string): string | n
   if (!existsSync(candidate) || !statSync(candidate).isFile()) {
     return null;
   }
+  // The check above is lexical; re-check against real paths so a symlink
+  // inside the root can't serve a file from outside it.
+  const realRoot = realpathSync(assetRoot);
+  const realCandidate = realpathSync(candidate);
+  if (!realCandidate.startsWith(realRoot + sep)) {
+    return null;
+  }
   return candidate;
 }
 

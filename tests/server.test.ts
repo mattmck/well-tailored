@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { normalizeExportKind, resolveStaticAssetPath, resolveWorkbenchAssetPath } from '../src/server.js';
@@ -277,5 +277,11 @@ describe('Static asset resolver', () => {
     const { legacy, dist } = makeRoots();
     expect(resolveStaticAssetPath('missing.js', [legacy, dist])).toBeNull();
     expect(resolveStaticAssetPath('../secret.txt', [legacy, dist])).toBeNull();
+  });
+
+  it('refuses a symlink inside a root that points outside it', () => {
+    const { base, legacy, dist } = makeRoots();
+    symlinkSync(join(base, 'secret.txt'), join(dist, 'leak.js'));
+    expect(resolveStaticAssetPath('leak.js', [legacy, dist])).toBeNull();
   });
 });
