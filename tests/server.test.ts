@@ -268,6 +268,8 @@ describe('Static asset resolver', () => {
 
   it('still prefers the legacy workbench asset when present', () => {
     const { legacy, dist } = makeRoots();
+    // Same name in both roots, so this fails if the lookup order is reversed.
+    writeFileSync(join(dist, 'logo-mark.svg'), '<svg id="dist"/>');
     expect(resolveStaticAssetPath('logo-mark.svg', [legacy, dist])).toBe(join(legacy, 'logo-mark.svg'));
   });
 
