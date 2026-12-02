@@ -155,22 +155,27 @@ function sendHtml(res: ServerResponse, html: string): void {
   res.end(html);
 }
 
+const MIME_TYPES: Record<string, string> = {
+  '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml; charset=utf-8',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.html': 'text/html; charset=utf-8',
+};
+
+// Vite emits content-hashed filenames (index-Dw7PDoz7.js), so they're safe to cache forever.
+const HASHED_ASSET = /-[A-Za-z0-9_-]{8}\.(?:js|css|woff2?)$/;
+
 function sendFile(res: ServerResponse, filePath: string): void {
   const ext = extname(filePath).toLowerCase();
-  const contentType =
-    ext === '.svg'
-      ? 'image/svg+xml; charset=utf-8'
-      : ext === '.png'
-        ? 'image/png'
-        : ext === '.ico'
-          ? 'image/x-icon'
-          : ext === '.html'
-            ? 'text/html; charset=utf-8'
-            : 'application/octet-stream';
-
   res.writeHead(200, {
-    'Content-Type': contentType,
-    'Cache-Control': 'no-store',
+    'Content-Type': MIME_TYPES[ext] ?? 'application/octet-stream',
+    'Cache-Control': HASHED_ASSET.test(filePath) ? 'public, max-age=31536000, immutable' : 'no-store',
   });
   res.end(readFileSync(filePath));
 }
@@ -285,8 +290,10 @@ function readWorkbenchHtml(): string {
   return loadWorkbenchHtml();
 }
 
-export function resolveWorkbenchAssetPath(relativePath: string): string | null {
-  const assetRoot = join(__dirname, 'workbench', 'assets');
+const WORKBENCH_ASSET_ROOT = join(__dirname, 'workbench', 'assets');
+const REACT_ASSET_ROOT = join(__dirname, '..', 'web', 'dist', 'assets');
+
+function resolveAssetInRoot(assetRoot: string, relativePath: string): string | null {
   const candidate = resolve(assetRoot, relativePath.replace(/^\/+/, ''));
   if (candidate !== assetRoot && !candidate.startsWith(assetRoot + sep)) {
     return null;
@@ -294,7 +301,33 @@ export function resolveWorkbenchAssetPath(relativePath: string): string | null {
   if (!existsSync(candidate) || !statSync(candidate).isFile()) {
     return null;
   }
+  // The check above is lexical; re-check against real paths so a symlink
+  // inside the root can't serve a file from outside it.
+  const realRoot = realpathSync(assetRoot);
+  const realCandidate = realpathSync(candidate);
+  if (!realCandidate.startsWith(realRoot + sep)) {
+    return null;
+  }
   return candidate;
+}
+
+export function resolveWorkbenchAssetPath(relativePath: string): string | null {
+  return resolveAssetInRoot(WORKBENCH_ASSET_ROOT, relativePath);
+}
+
+/**
+ * Resolve a `/assets/*` request. Legacy workbench branding assets win, then
+ * the Vite build output (hashed `index-*.js` / `index-*.css` bundles).
+ */
+export function resolveStaticAssetPath(
+  relativePath: string,
+  roots: string[] = [WORKBENCH_ASSET_ROOT, REACT_ASSET_ROOT],
+): string | null {
+  for (const root of roots) {
+    const found = resolveAssetInRoot(root, relativePath);
+    if (found) return found;
+  }
+  return null;
 }
 
 function readWorkbenchV2Html(): string {
@@ -925,7 +958,7 @@ export async function startWorkbenchServer(
     try {
       const url = new URL(req.url ?? '/', 'http://localhost');
       if (req.method === 'GET' && url.pathname.startsWith('/assets/')) {
-        const assetPath = resolveWorkbenchAssetPath(decodeURIComponent(url.pathname.slice('/assets/'.length)));
+        const assetPath = resolveStaticAssetPath(decodeURIComponent(url.pathname.slice('/assets/'.length)));
         if (!assetPath) {
           sendNotFound(res);
           return;
@@ -943,36 +976,6 @@ export async function startWorkbenchServer(
       }
       if (req.method === 'GET' && url.pathname === '/resume-editor') {
         sendHtml(res, readResumeEditorHtml());
-        return;
-      }
-      // Serve static assets from React build (web/dist/assets/)
-      if (req.method === 'GET' && url.pathname.startsWith('/assets/')) {
-        const assetsDir = join(__dirname, '..', 'web', 'dist', 'assets');
-        const assetFile = join(assetsDir, url.pathname.slice('/assets/'.length));
-        // Prevent path traversal: ensure the resolved path stays within assetsDir
-        const resolvedAsset = resolve(assetFile);
-        if (resolvedAsset.startsWith(assetsDir + sep) && existsSync(resolvedAsset)) {
-          const ext = resolvedAsset.split('.').pop()?.toLowerCase() ?? '';
-          const mimeTypes: Record<string, string> = {
-            js: 'application/javascript; charset=utf-8',
-            css: 'text/css; charset=utf-8',
-            svg: 'image/svg+xml',
-            png: 'image/png',
-            jpg: 'image/jpeg',
-            jpeg: 'image/jpeg',
-            woff: 'font/woff',
-            woff2: 'font/woff2',
-          };
-          const contentType = mimeTypes[ext] ?? 'application/octet-stream';
-          const fileBuffer = readFileSync(resolvedAsset);
-          res.writeHead(200, {
-            'Content-Type': contentType,
-            'Cache-Control': 'public, max-age=31536000, immutable',
-          });
-          res.end(fileBuffer);
-          return;
-        }
-        sendNotFound(res);
         return;
       }
       await handleApi(req, res);

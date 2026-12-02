@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { normalizeExportKind, resolveWorkbenchAssetPath } from '../src/server.js';
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { normalizeExportKind, resolveStaticAssetPath, resolveWorkbenchAssetPath } from '../src/server.js';
 
 describe('ExportPdfBody type', () => {
   it('accepts kind=resume variant', () => {
@@ -242,5 +245,43 @@ describe('Workbench asset resolver', () => {
   it('rejects path traversal outside the asset directory', () => {
     const result = resolveWorkbenchAssetPath('../index.html');
     expect(result).toBeNull();
+  });
+});
+
+describe('Static asset resolver', () => {
+  function makeRoots() {
+    const base = mkdtempSync(join(tmpdir(), 'wt-assets-'));
+    const legacy = join(base, 'legacy');
+    const dist = join(base, 'dist');
+    mkdirSync(legacy);
+    mkdirSync(dist);
+    writeFileSync(join(legacy, 'logo-mark.svg'), '<svg/>');
+    writeFileSync(join(dist, 'index-abc123.js'), 'console.log(1)');
+    writeFileSync(join(base, 'secret.txt'), 'nope');
+    return { base, legacy, dist };
+  }
+
+  it('falls through to the React build when the legacy dir lacks the file', () => {
+    const { legacy, dist } = makeRoots();
+    expect(resolveStaticAssetPath('index-abc123.js', [legacy, dist])).toBe(join(dist, 'index-abc123.js'));
+  });
+
+  it('still prefers the legacy workbench asset when present', () => {
+    const { legacy, dist } = makeRoots();
+    // Same name in both roots, so this fails if the lookup order is reversed.
+    writeFileSync(join(dist, 'logo-mark.svg'), '<svg id="dist"/>');
+    expect(resolveStaticAssetPath('logo-mark.svg', [legacy, dist])).toBe(join(legacy, 'logo-mark.svg'));
+  });
+
+  it('returns null for missing files and path traversal', () => {
+    const { legacy, dist } = makeRoots();
+    expect(resolveStaticAssetPath('missing.js', [legacy, dist])).toBeNull();
+    expect(resolveStaticAssetPath('../secret.txt', [legacy, dist])).toBeNull();
+  });
+
+  it('refuses a symlink inside a root that points outside it', () => {
+    const { base, legacy, dist } = makeRoots();
+    symlinkSync(join(base, 'secret.txt'), join(dist, 'leak.js'));
+    expect(resolveStaticAssetPath('leak.js', [legacy, dist])).toBeNull();
   });
 });
